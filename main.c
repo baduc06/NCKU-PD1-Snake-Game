@@ -1,7 +1,22 @@
+/*
+ * NCKU Program Design (I) - Final Project: Snake Game (Raylib)
+ *
+ * AI Disclosure:
+ * Parts of the initial Raylib boilerplate, smooth interpolation math,
+ * and procedural wave sound generation were drafted with the assistance
+ * of Gemini AI. All logic, dynamic memory allocation (malloc/free),
+ * booster mechanics, and edge cases were reviewed, tested, and verified.
+ */
+
 #include "raylib.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+
+#ifndef PI
+#define PI 3.14159265358979323846f
+#endif
 
 // Map tile codes
 #define TILE_EMPTY    0
@@ -35,6 +50,15 @@ typedef struct {
     int x;
     int y;
 } Point;
+
+// Procedural sound effects (no external audio files needed)
+typedef struct {
+    Sound eat;
+    Sound booster;
+    Sound levelUp;
+    Sound crash;
+    Sound win;
+} GameAudio;
 
 // All game data is stored inside this struct (NO global variables)
 typedef struct {
@@ -77,9 +101,16 @@ typedef struct {
     // UI message
     const char *statusMsg;
     float statusMsgTimer;
+
+    // Audio
+    GameAudio audio;
 } GameState;
 
-// ===== Function Prototypes =====
+// Function Prototypes
+Sound createToneSound(float startFreq, float endFreq, float durationSec, float volume);
+void initAudio(GameAudio *a);
+void unloadAudio(GameAudio *a);
+
 void initState(GameState *g);
 void startGame(GameState *g);
 void freeGameMemory(GameState *g);
@@ -94,17 +125,19 @@ void drawSetup(const GameState *g, int screenW, int screenH);
 void drawPlaying(const GameState *g, int screenW, int screenH);
 void drawEndScreen(const GameState *g, int screenW, int screenH, int won);
 
-// ===== Main Function (Clean & Structured) =====
+// Main Function
 int main(void) {
     const int screenW = 800;
     const int screenH = 650;
 
     srand((unsigned int)time(NULL));
     InitWindow(screenW, screenH, "NCKU PD1 - Snake Game");
+    InitAudioDevice();
     SetTargetFPS(60);
 
     GameState game;
     initState(&game);
+    initAudio(&game.audio);
 
     while (!WindowShouldClose()) {
         float dt = GetFrameTime();
@@ -151,11 +184,59 @@ int main(void) {
     }
 
     freeGameMemory(&game);
+    unloadAudio(&game.audio);
+    CloseAudioDevice();
     CloseWindow();
     return 0;
 }
 
-// ===== Function Implementations =====
+// Procedural Audio Functions
+
+Sound createToneSound(float startFreq, float endFreq, float durationSec, float volume) {
+    int sampleRate = 44100;
+    int frameCount = (int)(sampleRate * durationSec);
+    short *samples = (short *)malloc(frameCount * sizeof(short));
+
+    float phase = 0.0f;
+    for (int i = 0; i < frameCount; i++) {
+        float t = (float)i / (float)frameCount;
+        float freq = startFreq + (endFreq - startFreq) * t;
+        phase += 2.0f * PI * freq / (float)sampleRate;
+
+        // Simple fade-out envelope to avoid clicking
+        float envelope = (1.0f - t) * volume;
+        samples[i] = (short)(sinf(phase) * 32767.0f * envelope);
+    }
+
+    Wave wave = { 0 };
+    wave.frameCount = frameCount;
+    wave.sampleRate = sampleRate;
+    wave.sampleSize = 16;
+    wave.channels = 1;
+    wave.data = samples;
+
+    Sound s = LoadSoundFromWave(wave);
+    UnloadWave(wave); // Frees 'samples' allocated by malloc
+    return s;
+}
+
+void initAudio(GameAudio *a) {
+    a->eat     = createToneSound(520.0f, 880.0f, 0.09f, 0.28f);
+    a->booster = createToneSound(400.0f, 1100.0f, 0.20f, 0.32f);
+    a->levelUp = createToneSound(600.0f, 1200.0f, 0.25f, 0.30f);
+    a->crash   = createToneSound(220.0f, 75.0f, 0.35f, 0.35f);
+    a->win     = createToneSound(523.0f, 1046.0f, 0.45f, 0.35f);
+}
+
+void unloadAudio(GameAudio *a) {
+    UnloadSound(a->eat);
+    UnloadSound(a->booster);
+    UnloadSound(a->levelUp);
+    UnloadSound(a->crash);
+    UnloadSound(a->win);
+}
+
+// Game Logic Functions
 
 void initState(GameState *g) {
     g->screen = STATE_SETUP;
@@ -311,6 +392,7 @@ void applyRandomBooster(GameState *g) {
             break;
     }
     g->statusMsgTimer = 2.5f;
+    PlaySound(g->audio.booster);
 }
 
 void updateSetup(GameState *g) {
@@ -368,6 +450,7 @@ void updatePlaying(GameState *g, float dt) {
     int hitSelf = isOnSnake(g, nextHead.x, nextHead.y);
 
     if (hitWall || hitObstacle || hitSelf) {
+        PlaySound(g->audio.crash);
         if (g->lives > 1) {
             g->lives--;
             g->snake[0].x = g->width / 2;
@@ -409,10 +492,12 @@ void updatePlaying(GameState *g, float dt) {
         if (g->score > g->highScore) g->highScore = g->score;
 
         if (g->score >= g->targetScore) {
+            PlaySound(g->audio.win);
             g->screen = STATE_WIN;
             return;
         }
 
+        PlaySound(g->audio.eat);
         spawnFood(g);
 
         if (rand() % 100 < 40) {
@@ -423,6 +508,7 @@ void updatePlaying(GameState *g, float dt) {
             g->level++;
             if (g->baseMoveInterval > 0.06f) g->baseMoveInterval -= 0.015f;
             spawnObstacle(g);
+            PlaySound(g->audio.levelUp);
             g->statusMsg = "LEVEL UP! +1 OBSTACLE";
             g->statusMsgTimer = 2.0f;
         }
